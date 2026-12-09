@@ -4,7 +4,7 @@ import {
 } from 'node:fs/promises';
 import { join } from 'node:path';
 import { canonical, DeskError, hex } from '../value.js';
-import { confirmSource, inspectPackage, MAX_RECEIPT_BYTES, type Package, type Receipt } from './receipt.js';
+import { confirmSource, inspectPackage, MAX_RECEIPT_BYTES, type AnyReceipt, type Package } from './receipt.js';
 import { MAX_WAVE_BYTES } from './wave.js';
 import type { Desk } from '../stage/desk.js';
 
@@ -71,7 +71,7 @@ async function readFolder(dir: string): Promise<{receiptBytes: Buffer; wav: Buff
   return {receiptBytes, wav};
 }
 
-export async function readPackage(dir: string, desk?: Desk): Promise<Receipt> {
+export async function readPackage(dir: string, desk?: Desk): Promise<AnyReceipt> {
   const {receiptBytes, wav} = await readFolder(dir);
   return desk ? confirmSource(desk, receiptBytes, wav) : inspectPackage(receiptBytes, wav);
 }

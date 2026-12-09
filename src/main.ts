@@ -2,12 +2,14 @@ import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { decodeCapture, MAX_CAPTURE_BYTES } from './capture/pulse.js';
 import { readBounded, readPackage, auditStore, retain } from './release/store.js';
-import { issue } from './release/receipt.js';
+import { issue, type AnyReceipt } from './release/receipt.js';
+import { nextRelay, planRelay, validateRelay } from './release/relay.js';
 import { Desk, compareDecisions } from './stage/desk.js';
 import { reviewSlate } from './stage/slate.js';
 import { DeskError, fields, json, list, record, text, unique } from './value.js';
 
 const MAX_JSON = 512 * 1024;
+const MAX_RELAY_LINKS = 24;
 
 const help = {
   usage: 'npm run stage -- <command> [arguments]',
@@ -20,6 +22,9 @@ const help = {
     'deliver <case> <request> <folder>',
     'verify <receipt-folder> [case]',
     'audit <folder>',
+    'plan <case> <origin-request> [receipt-folders...]',
+    'relay <case> <origin-request> <store-folder> [receipt-folders...]',
+    'chain <origin-request> <receipt-folders...>',
   ],
 };
 
@@ -48,6 +53,19 @@ function count(args: string[], min: number, max = min): void {
   if (args.length < min || args.length > max || args.some(arg => !arg.trim())) {
     throw new DeskError('input', 'unexpected command arguments');
   }
+}
+
+async function loadChain(folders: string[]): Promise<AnyReceipt[]> {
+  if (folders.length > MAX_RELAY_LINKS) {
+    throw new DeskError('input', `a relay chain accepts at most ${MAX_RELAY_LINKS} links`);
+  }
+  const receipts = await Promise.all(folders.map(folder => readPackage(resolve(folder))));
+  return receipts.map((receipt, index) => {
+    if (receipt.version === 1 && index > 0) {
+      throw new DeskError('conflict', 'a version 1 receipt can only be the first relay link');
+    }
+    return receipt;
+  });
 }
 
 export async function command(name: string, args: string[]): Promise<{data: unknown; denied?: boolean}> {
@@ -106,6 +124,30 @@ export async function command(name: string, args: string[]): Promise<{data: unkn
       count(args, 1);
       const audit = await auditStore(args[0]!);
       return {data: audit, denied: !!audit.damaged.length};
+    }
+    case 'plan': {
+      count(args, 2, 2 + MAX_RELAY_LINKS);
+      const desk = await openCase(args[0]!);
+      const origin = await readJson(args[1]!);
+      const chain = await loadChain(args.slice(2));
+      const plan = planRelay(desk, origin, chain);
+      return {data: plan, denied: plan.status === 'blocked'};
+    }
+    case 'relay': {
+      count(args, 3, 3 + MAX_RELAY_LINKS);
+      const desk = await openCase(args[0]!);
+      const origin = await readJson(args[1]!);
+      const store = args[2]!;
+      const chain = await loadChain(args.slice(3));
+      const item = nextRelay(desk, origin, chain);
+      if ('denied' in item) return {data: item, denied: true};
+      return {data: await retain(store, item)};
+    }
+    case 'chain': {
+      count(args, 2, 1 + MAX_RELAY_LINKS);
+      const origin = await readJson(args[0]!);
+      const chain = await loadChain(args.slice(1));
+      return {data: validateRelay(chain, origin)};
     }
     default:
       throw new DeskError('input', 'unknown command');
